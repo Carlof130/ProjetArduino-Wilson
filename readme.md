@@ -1,71 +1,14 @@
-import framebuf
-from machine import Pin, SoftI2C
-from micropython import const
+# Veilleuse Intelligente et Alarme de Porte
+ 
+## But du projet
+Concevoir un système embarqué autonome sur **Arduino Nano ESP32** capable d'éclairer une pièce automatiquement selon la noirceur ou de sécuriser l'accès d'une porte grâce à une alarme sonore et visuelle.
+ 
+## Description
+Ce prototype combine deux fonctions utiles dans un même boîtier :
+* **Mode Veilleuse :** Un capteur de lumière mesure la luminosité ambiante et ajuste progressivement l'intensité d'une DEL (via PWM) pour offrir un éclairage doux dès qu'il fait sombre.
+* **Mode Alarme :** Un capteur magnétique surveille l'ouverture d'une porte et déclenche un buzzer ainsi qu'un clignotement lumineux en cas d'intrusion.
+ 
+Un bouton-poussoir permet de changer de mode à tout moment, tandis qu'un écran OLED affiche en temps réel l'état du système et les alertes d'erreur.
 
-
-# --- Pilote intégré pour l'écran OLED SSD1306 ---
-class SSD1306_I2C(framebuf.FrameBuffer):
-
-  def __init__(self, width, height, i2c, addr=0x3C):
-    self.width = width
-    self.height = height
-    self.i2c = i2c
-    self.addr = addr
-    self.pages = self.height // 8
-    self.buffer = bytearray(self.pages * self.width)
-    self.temp = bytearray(2)
-    self.write_list = [b"\x40", None]
-    super().__init__(self.buffer, self.width, self.height, framebuf.MONO_VLSB)
-    for cmd in (
-        0xAE,
-        0x20,
-        0x00,
-        0x40,
-        0xA1,
-        0xA8,
-        self.height - 1,
-        0xC8,
-        0xD3,
-        0x00,
-        0xDA,
-        0x02 if self.width > 2 * self.height else 0x12,
-        0xD5,
-        0x80,
-        0xD9,
-        0xF1,
-        0xDB,
-        0x30,
-        0x81,
-        0xFF,
-        0xA4,
-        0xA6,
-        0xAD,
-        0x30,
-        0x8D,
-        0x14,
-        0xAF,
-    ):
-      self.write_cmd(cmd)
-    self.fill(0)
-    self.show()
-
-  def write_cmd(self, cmd):
-    self.temp[0] = 0x80
-    self.temp[1] = cmd
-    self.i2c.writeto(self.addr, self.temp)
-
-  def show(self):
-    for cmd in (0x21, 0, self.width - 1, 0x22, 0, self.pages - 1):
-      self.write_cmd(cmd)
-    self.write_list[1] = self.buffer
-    self.i2c.writevto(self.addr, self.write_list)
-
-
-# --- Votre programme principal ---
-i2c = SoftI2C(scl=Pin(7), sda=Pin(8)) 
-oled = SSD1306_I2C(128, 32, i2c)
-
-oled.fill(0)
-oled.text("Bonjour !", 0, 0)
-oled.text("Nano ESP32", 0, 16)
-oled.show()
+##Intelligence artificiel
+L'inteligence artificiel Gemini a été utilisé pour les codes de base de l'équipement complet.
