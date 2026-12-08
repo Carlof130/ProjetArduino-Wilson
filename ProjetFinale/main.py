@@ -1,9 +1,25 @@
-import time
 import framebuf
-from machine import ADC, Pin, SoftI2C
+from machine import ADC, PWM, Pin, SoftI2C
+import time
+
+# --- CONSTANTES DE CONFIGURATION ---
+BROCHE_LUMIERE = 1  # A0 (Analogique)
+BROCHE_AIMANT = 5  # D2 (Numérique)
+BROCHE_LED_PWM = 6  # D3 (Sortie PWM)
+BROCHE_BUZZER = 7  # D4 (Sortie Numérique)
+BROCHE_BOUTON = 21  # D10 (Entrée Pull-Up)
+BROCHE_SCL = 12  # A5 (I2C)
+BROCHE_SDA = 11  # A4 (I2C)
+
+SEUIL_NUIT = 1800  # Seuil d'activation (0 à 4095)
+SEUIL_MIN_ERR = 10  # En dessous = court-circuit / capteur débranché
+SEUIL_MAX_ERR = 4085  # Au-dessus = capteur saturé / débranché
+DELAI_ANTI_REBOND = 200  # ms
+DELAI_AFFICHAGE = 150  # ms (rafraîchissement écran)
+DUREE_BIP = 60  # ms
 
 
-# --- 1. Pilote intégré pour l'écran OLED SSD1306 ---
+# --- PILOTE ÉCRAN OLED ---
 class SSD1306_I2C(framebuf.FrameBuffer):
 
   def __init__(self, width, height, i2c, addr=0x3C):
@@ -16,6 +32,9 @@ class SSD1306_I2C(framebuf.FrameBuffer):
     self.temp = bytearray(2)
     self.write_list = [b"\x40", None]
     super().__init__(self.buffer, self.width, self.height, framebuf.MONO_VLSB)
+    self.init_display()
+
+  def init_display(self):
     for cmd in (
         0xAE,
         0x20,
@@ -61,85 +80,147 @@ class SSD1306_I2C(framebuf.FrameBuffer):
     self.i2c.writevto(self.addr, self.write_list)
 
 
-# --- 2. Configuration des composants (broches séparées) ---
-capteur_lumiere = ADC(Pin(1))  # Broche A0 (GPIO 1)
-capteur_lumiere.atten(ADC.ATTN_11DB)  # Plage 0 - 3.3V (valeur de 0 à 4095)
+# --- CLASSE PRINCIPALE DU SYSTÈME ---
+class VeilleuseIntelligente:
 
-capteur_magnetique = Pin(5, Pin.IN)  # Broche D2 (GPIO 5)
-led_veilleuse = Pin(6, Pin.OUT)  # Broche D3 (GPIO 6)
-led_interne = Pin(48, Pin.OUT)  # LED intégrée (GPIO 48)
-buzzer = Pin(7, Pin.OUT)  # Broche D4 (GPIO 7)
-bouton = Pin(21, Pin.IN, Pin.PULL_UP)  # Broche D10 (GPIO 21)
+  def __init__(self):
+    # Capteurs
+    self.capteur_lum = ADC(Pin(BROCHE_LUMIERE))
+    self.capteur_lum.atten(ADC.ATTN_11DB)
+    self.capteur_aimant = Pin(BROCHE_AIMANT, Pin.IN)
+    self.bouton = Pin(BROCHE_BOUTON, Pin.IN, Pin.PULL_UP)
 
-# Initialisation de l'écran OLED
-i2c = SoftI2C(scl=Pin(12), sda=Pin(11))  # A5 (12), A4 (11)
-oled = SSD1306_I2C(128, 32, i2c)
+    # Actionneurs
+    self.led_pwm = PWM(Pin(BROCHE_LED_PWM))
+    self.led_pwm.freq(1000)
+    self.buzzer = Pin(BROCHE_BUZZER, Pin.OUT)
 
-# --- 3. Variables de la veilleuse ---
-MODES = ["AUTO", "ON", "OFF"]
-index_mode = 0
-SEUIL_NUIT = 1500  # Ajustez cette valeur selon votre capteur (0 = noir, 4095 = très clair)
-dernier_etat_bouton = 1
+    # Écran I2C avec gestion d'absence au démarrage
+    self.i2c = SoftI2C(scl=Pin(BROCHE_SCL), sda=Pin(BROCHE_SDA))
+    self.oled = None
+    self.connecter_oled()
 
+    # États du système
+    self.modes = ["AUTO", "ON", "OFF"]
+    self.index_mode = 0
+    self.luminosite = 0
+    self.aimant_actif = False
+    self.intensite_led = 0  # 0 à 100 %
+    self.message_etat = "Initialisation"
+    self.erreur_capteur = False
 
-def bip_court():
-  buzzer.value(1)
-  time.sleep_ms(50)
-  buzzer.value(0)
+    # Chronomètres non bloquants (ticks_ms)
+    maintenant = time.ticks_ms()
+    self.dernier_clic = maintenant
+    self.dernier_affichage = maintenant
+    self.fin_bip = 0
+    self.dernier_etat_bouton = 1
 
+  def connecter_oled(self):
+    try:
+      self.oled = SSD1306_I2C(128, 32, self.i2c)
+    except OSError:
+      self.oled = None
 
-# --- 4. Boucle principale ---
-while True:
-  # Lecture des capteurs
-  luminosite = capteur_lumiere.read()
-  aimant_detecte = capteur_magnetique.value()
-  etat_bouton = bouton.value()
+  def declencher_bip(self, duree=DUREE_BIP):
+    self.buzzer.value(1)
+    self.fin_bip = time.ticks_add(time.ticks_ms(), duree)
 
-  # Gestion de l'appui sur le bouton pour changer de mode
-  if etat_bouton == 0 and dernier_etat_bouton == 1:
-    index_mode = (index_mode + 1) % len(MODES)
-    bip_court()
-    time.sleep_ms(150)  # Anti-rebond
-  dernier_etat_bouton = etat_bouton
+  def gerer_buzzer(self, maintenant):
+    if self.buzzer.value() == 1 and time.ticks_diff(maintenant, self.fin_bip) >= 0:
+      self.buzzer.value(0)
 
-  mode_actuel = MODES[index_mode]
+  def lire_capteurs(self):
+    # Moyenne sur 5 lectures pour filtrer le bruit analogique
+    total = 0
+    for _ in range(5):
+      total += self.capteur_lum.read()
+    self.luminosite = total // 5
 
-  # Indicateur LED interne si un aimant est détecté
-  led_interne.value(aimant_detecte)
-
-  # Logique d'allumage de la veilleuse
-  if aimant_detecte == 1:
-    # Si l'aimant est présent (ex: couvercle fermé), on éteint par sécurité
-    veilleuse_allumee = False
-    raison = "Aimant actif"
-  elif mode_actuel == "ON":
-    veilleuse_allumee = True
-    raison = "Manuel ON"
-  elif mode_actuel == "OFF":
-    veilleuse_allumee = False
-    raison = "Manuel OFF"
-  else:  # Mode AUTO
-    if luminosite < SEUIL_NUIT:
-      veilleuse_allumee = True
-      raison = "Nuit detectee"
+    # Détection d'anomalie (capteur débranché ou hors plage)
+    if self.luminosite <= SEUIL_MIN_ERR or self.luminosite >= SEUIL_MAX_ERR:
+      self.erreur_capteur = True
     else:
-      veilleuse_allumee = False
-      raison = "Jour detecte"
+      self.erreur_capteur = False
 
-  # Application sur la LED de la veilleuse
-  led_veilleuse.value(1 if veilleuse_allumee else 0)
+    self.aimant_actif = self.capteur_aimant.value() == 1
 
-  # Mise à jour de l'écran OLED
-    # Mise à jour de l'écran OLED sécurisée
-  try:
-    oled.fill(0)
-    oled.text(
-        f"Mode: {mode_actuel} [{'ON' if veilleuse_allumee else 'OFF'}]", 0, 0
-    )
-    oled.text(f"Lum: {luminosite}/4095", 0, 12)
-    oled.text(raison, 0, 24)
-    oled.show()
-  except OSError:
-    print("Erreur de communication avec l'écran OLED (vérifiez les fils)")
+  def gerer_bouton(self, maintenant):
+    etat_actuel = self.bouton.value()
+    if etat_actuel == 0 and self.dernier_etat_bouton == 1:
+      if time.ticks_diff(maintenant, self.dernier_clic) > DELAI_ANTI_REBOND:
+        self.index_mode = (self.index_mode + 1) % len(self.modes)
+        self.dernier_clic = maintenant
+        self.declencher_bip()
+    self.dernier_etat_bouton = etat_actuel
 
-  time.sleep_ms(50)
+  def calculer_sorties(self):
+    mode = self.modes[self.index_mode]
+
+    # Cas 1 : Sécurité magnétique (ex: boîtier fermé ou mode veille forcée)
+    if self.aimant_actif:
+      self.intensite_led = 0
+      self.message_etat = "Securite aimant"
+      return
+
+    # Cas 2 : Modes manuels
+    if mode == "ON":
+      self.intensite_led = 100
+      self.message_etat = "Manuel: 100%"
+    elif mode == "OFF":
+      self.intensite_led = 0
+      self.message_etat = "Manuel: Eteint"
+
+    # Cas 3 : Mode AUTO intelligent avec PWM progressif
+    else:
+      if self.erreur_capteur:
+        # Mode sûr en cas de panne du capteur de lumière
+        self.intensite_led = 30
+        self.message_etat = "ERR Capteur (30%)"
+      elif self.luminosite < SEUIL_NUIT:
+        # Plus il fait sombre, plus la LED brille (proportionnel)
+        ratio = (SEUIL_NUIT - self.luminosite) / SEUIL_NUIT
+        self.intensite_led = int(max(15, min(100, ratio * 100)))
+        self.message_etat = f"Nuit: {self.intensite_led}%"
+      else:
+        self.intensite_led = 0
+        self.message_etat = "Jour: Eteint"
+
+  def appliquer_pwm(self):
+    duty = int((self.intensite_led / 100) * 65535)
+    self.led_pwm.duty_u16(duty)
+
+  def mettre_a_jour_ecran(self, maintenant):
+    if time.ticks_diff(maintenant, self.dernier_affichage) < DELAI_AFFICHAGE:
+      return
+    self.dernier_affichage = maintenant
+
+    if self.oled is None:
+      self.connecter_oled()
+      return
+
+    try:
+      self.oled.fill(0)
+      mode = self.modes[self.index_mode]
+      self.oled.text(f"Mode:{mode} LED:{self.intensite_led}%", 0, 0)
+      self.oled.text(f"Lum:{self.luminosite}/4095", 0, 12)
+      self.oled.text(self.message_etat, 0, 24)
+      self.oled.show()
+    except OSError:
+      self.oled = None  # Tente une reconnexion au prochain cycle
+
+  def executer_cycle(self):
+    maintenant = time.ticks_ms()
+    self.gerer_bouton(maintenant)
+    self.gerer_buzzer(maintenant)
+    self.lire_capteurs()
+    self.calculer_sorties()
+    self.appliquer_pwm()
+    self.mettre_a_jour_ecran(maintenant)
+
+
+# --- BOUCLE PRINCIPALE COURTE ET LISIBLE ---
+veilleuse = VeilleuseIntelligente()
+
+while True:
+  veilleuse.executer_cycle()
