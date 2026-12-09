@@ -8,7 +8,7 @@ BROCHE_AIMANT = 5  # D2 (Numérique)
 BROCHE_LED_PWM = 6  # D3 (Sortie PWM)
 BROCHE_BUZZER = 7  # D4 (Sortie Numérique)
 BROCHE_BOUTON = 21  # D10 (Entrée Pull-Up)
-BROCHE_SCL = 12  # A5 (I2C)
+BROCHE_SCK = 12  # A5 (I2C)
 BROCHE_SDA = 11  # A4 (I2C)
 
 SEUIL_NUIT = 1800  # Seuil d'activation (0 à 4095)
@@ -96,7 +96,7 @@ class VeilleuseIntelligente:
     self.buzzer = Pin(BROCHE_BUZZER, Pin.OUT)
 
     # Écran I2C avec gestion d'absence au démarrage
-    self.i2c = SoftI2C(scl=Pin(BROCHE_SCL), sda=Pin(BROCHE_SDA))
+    self.i2c = SoftI2C(scl=Pin(BROCHE_SCK), sda=Pin(BROCHE_SDA))
     self.oled = None
     self.connecter_oled()
 
