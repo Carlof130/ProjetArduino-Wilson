@@ -157,13 +157,10 @@ class VeilleuseIntelligente:
   def calculer_sorties(self):
     mode = self.modes[self.index_mode]
 
-    # Cas 1 : Sécurité magnétique (ex: boîtier fermé ou mode veille forcée)
-    if self.aimant_actif:
-      self.intensite_led = 0
-      self.message_etat = "Securite aimant"
-      return
+    # Note : La sécurité magnétique a été désactivée ici pour que
+    # la lumière fonctionne peu importe si la porte est ouverte ou fermée.
 
-    # Cas 2 : Modes manuels
+    # Cas 1 : Modes manuels
     if mode == "ON":
       self.intensite_led = 100
       self.message_etat = "Manuel: 100%"
@@ -171,7 +168,7 @@ class VeilleuseIntelligente:
       self.intensite_led = 0
       self.message_etat = "Manuel: Eteint"
 
-    # Cas 3 : Mode AUTO intelligent avec PWM progressif
+    # Cas 2 : Mode AUTO intelligent avec PWM progressif
     else:
       if self.erreur_capteur:
         # Mode sûr en cas de panne du capteur de lumière
